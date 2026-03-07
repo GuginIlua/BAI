@@ -2,10 +2,14 @@ import re
 from datetime import datetime, date
 import requests
 import sqlite3
+import spacy
+import spacy
 
+days = 0
 
+nlp = spacy.load("ru_core_news_sm")
 
-API_KEY = ""
+API_KEY = "cbbaa75e13858b4866f72604a17458f4"
 
 def init_db():
     conn = sqlite3.connect("bot.db")
@@ -87,7 +91,8 @@ class ChatBot:
            "access_key": API_KEY,
             "query": city,
             "units": "m",
-            "lang": "ru"
+            "lang": "ru",
+            "forecast_days": days
         }
         try:
             response = requests.get(url, params=params, timeout=5)
@@ -105,7 +110,7 @@ class ChatBot:
         description = description_list[0]
         wind_speed = current.get("wind_speed")
 
-        return f"Погода в городе {city}:\n Температура: {temp}°C\n Описание: {description}\n Скорость ветра: {wind_speed} м/с"
+        return f"Погода в городе {city}, {days}:\n Температура: {temp}°C\n Описание: {description}\n Скорость ветра: {wind_speed} м/с"
 
     def set_name(self, match):
         name = match.group(1)
@@ -155,11 +160,37 @@ def log_message(user, bot):
         f.write(f"{datetime.now()} USER: {user}\n")
         f.write(f"{datetime.now()} BOT: {bot}\n")
 
+def extract_city(text):
+
+    doc = nlp(text)
+
+    for ent in doc.ents:
+        if ent.label_ in ["GPE", "LOC"]:
+            return ent.lemma_
+
+    return None
+
 if __name__ == "__main__":
     init_db()
     bot = ChatBot()
+    flag = 0
     while True:
         user_input = input("Вы: ")
+        doc = nlp(user_input)
+
+        for token in doc:
+            if token.lemma_ == "погода":
+                city = extract_city(user_input)
+                user_input = token.lemma_ + " в " + city
+                flag = 1
+
+        # if flag == 1:
+        #     for token in doc:
+        #         if token.lemma_ == "завтра":
+        #             days = 1
+        #         if token.lemma_ == "послезавтра":
+        #             days = 2
+
         response = bot.process(user_input)
         log_message(user_input, response)
         log_to_db(user_input, response)
