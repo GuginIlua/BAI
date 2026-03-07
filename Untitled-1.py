@@ -9,7 +9,7 @@ days = 0
 
 nlp = spacy.load("ru_core_news_sm")
 
-API_KEY = "cbbaa75e13858b4866f72604a17458f4"
+API_KEY = ""
 
 def init_db():
     conn = sqlite3.connect("bot.db")
