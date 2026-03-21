@@ -3,17 +3,23 @@ from datetime import datetime, date
 import requests
 import sqlite3
 import spacy
+import joblib
 
 user_id = 1
 user_states = {}
 
 nlp = spacy.load("ru_core_news_sm")
 
+try:
+    intent_pipeline = joblib.load("intent_model.pkl")
+except:
+    print("Модель не найдена")
+
 class DialogState:
     START = "start"
     WAIT_CITY = "wait_city"
 
-API_KEY = ""
+API_KEY = "cbbaa75e13858b4866f72604a17458f4"
 
 def init_db():
     conn = sqlite3.connect("bot.db")
@@ -101,66 +107,89 @@ def get_weather(city):
 class ChatBot:
     def __init__(self):
         self.name = None
-        self.patterns = []
         self.exit_flag = False
-        self.register_patterns()
         self.name = get_user(user_id)
 
-    def register_patterns(self):
-        self.patterns = [
-            (re.compile(r"^(привет|здравствуйте|добрый день)$", re.IGNORECASE), self.greet),
-            (re.compile(r"^(пока|до свидания|Бб)$", re.IGNORECASE), self.farewell),
-            (re.compile(r"погода в ([а-яА-Яa-zA-Z\-]+)", re.IGNORECASE), self.weather),
-            (re.compile(r"как (у тебя )?дела", re.IGNORECASE), self.mood),
-            (re.compile(r"какое сегодня число", re.IGNORECASE), self.day),
-            (re.compile(r"меня зовут ([а-яА-Яa-zA-Z\-]+)", re.IGNORECASE), self.set_name),
-            (re.compile(r"(\d+)\s*\+\s*(\d+)", re.IGNORECASE), self.addition),
-            (re.compile(r"(\d+)\s*\-\s*(\d+)", re.IGNORECASE), self.subs)
-        ]
+    def predict_intent(self, message):
+        intent = intent_pipeline.predict([message])[0]
+        proba = max(intent_pipeline.predict_proba([message])[0])
 
-    def set_name(self, match):
-        name = match.group(1)
-        self.name = name
-        save_user(1, name)
-        return f"Приятно познакомиться, {self.name}!"
+        print(f"TEST: {intent}, {proba}")
 
-    def greet(self, match):
+        if proba < 0.25:
+            return "unknown"
+        return intent
+
+    def handle_greet(self, message):
         if self.name:
             return f"Здравствуйте, {self.name}!"
         return "Здравствуйте!"
 
-    def farewell(self, match):
+    def handle_farewell(self, message):
         self.exit_flag = True
         return "До свидания!"
 
-    def weather(self, match):
-        city = match.group(1)
-        return get_weather(city)
+    def handle_weather(self, message):
+        city = extract_city(message)
+        if city != "NotFound":
+            return get_weather(city)
+        else:
+            set_state(user_id, DialogState.WAIT_CITY)
+            return "В каком городе вас интересует погода?"
 
-    def mood(self, match):
+    def handle_mood(self, message):
         return "Настроение прекрасно!"
 
-    def day(self, match):
+    def handle_day(self, message):
         td = date.today()
         return f"Сегодняшняя дата: {td}"
 
-    def addition(self, match):
-        a = float(match.group(1))
-        b = float(match.group(2))
-        return f"Должно быть: {a + b}"
+    def handle_set_name(self, message):
+        match = re.search(r"меня зовут ([а-яА-Яa-zA-Z\-]+)|моё имя ([а-яА-Яa-zA-Z\-]+)|я ([а-яА-Яa-zA-Z\-]+)", message, re.IGNORECASE)
+        if match:
+            name = next(g for g in match.groups() if g is not None)
+            self.name = name
+            save_user(1, name)
+            return f"Приятно познакомиться, {self.name}!"
+        return "Не понял, как вас зовут."
 
-    def subs(self, match):
-        a = float(match.group(1))
-        b = float(match.group(2))
-        return f"Должно быть: {a - b}"
+    def handle_addition(self, message):
+        match = re.search(r"(\d+)\s*\+\s*(\d+)", message)
+        if match:
+            a = float(match.group(1))
+            b = float(match.group(2))
+            return f"Должно быть: {a + b}"
+        return "Не смог распознать выражение."
+
+    def handle_subs(self, message):
+        match = re.search(r"(\d+)\s*-\s*(\d+)", message)
+        if match:
+            a = float(match.group(1))
+            b = float(match.group(2))
+            return f"Должно быть: {a - b}"
+        return "Не смог распознать выражение."
+
+    def handle_unknown(self, message):
+        return "Ни слова не понял"
+
 
     def process(self, message):
-        message = message.strip()
-        for pattern, handler in self.patterns:
-            match = pattern.search(message)
-            if match:
-                return handler(match)
-        return "Ни слова не понял"
+        intent = self.predict_intent(message)
+        if intent is None:
+            return self.fallback_regex(message)
+        handlers = {
+            "greet": self.handle_greet,
+            "farewell": self.handle_farewell,
+            "weather": self.handle_weather,
+            "mood": self.handle_mood,
+            "day": self.handle_day,
+            "set_name": self.handle_set_name,
+            "addition": self.handle_addition,
+            "subs": self.handle_subs,
+            "unknown": self.handle_unknown,
+        }
+        handler = handlers.get(intent, self.handle_unknown)
+        return handler(message)
 
 def log_message(user, bot):
     with open("chat_log.txt", "a", encoding="utf-8") as f:
@@ -181,17 +210,9 @@ def handle_message(user_id, text):
         city = extract_city(text)
         set_state(user_id, DialogState.START)
         return get_weather(city)
+    else:
+        return bot.process(text)
 
-    doc = nlp(text)
-    if any(token.lemma_ == "погода" or token.lemma_ == "погоду" for token in doc):
-        city = extract_city(text)
-        if city != "NotFound":
-            return get_weather(city)
-        else:
-            set_state(user_id, DialogState.WAIT_CITY)
-            return "В каком городе вас интересует погода?"
-
-    return None
 
 if __name__ == "__main__":
     init_db()
@@ -201,8 +222,6 @@ if __name__ == "__main__":
         user_input = input("Вы: ")
 
         response = handle_message(user_id, user_input)
-        if response is None:
-            response = bot.process(user_input)
 
         log_message(user_input, response)
         log_to_db(user_input, response)
