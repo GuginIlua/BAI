@@ -19,7 +19,7 @@ class DialogState:
     START = "start"
     WAIT_CITY = "wait_city"
 
-API_KEY = "cbbaa75e13858b4866f72604a17458f4"
+API_KEY = ""
 
 def init_db():
     conn = sqlite3.connect("bot.db")
