@@ -6,14 +6,17 @@ import spacy
 import numpy as np
 import joblib
 from spacy_vectorizer import SpacyVectorizer
+import torch
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+import json
 
 user_id = 1
 user_states = {}
 
 nlp = spacy.load("ru_core_news_md")
 
-intent_pipeline = joblib.load("intent_model_spacy.pkl")
-MODEL_LOADED = True
+# intent_pipeline = joblib.load("intent_model_spacy.pkl")
+# MODEL_LOADED = True
 
 
 
@@ -115,18 +118,27 @@ def get_weather(city):
 def extract_city(text):
     doc = nlp(text)
     for ent in doc.ents:
+
         if ent.label_ in ["GPE", "LOC"]:
+            
             return ent.lemma_
     return "NotFound"
 
 
 class ChatBot:
     def __init__(self):
-        self.name = None
-        self.exit_flag = False
         self.name = get_user(user_id)
-        self.patterns = []
+        self.exit_flag = False
         self.register_patterns()
+        
+        # Загрузка RuBERT модели
+        self.rubert_loaded = False
+        self.rubert_tokenizer = AutoTokenizer.from_pretrained("intent_model")
+        self.rubert_model = AutoModelForSequenceClassification.from_pretrained("intent_model")
+        with open("intent_model/id2label.json", "r", encoding="utf-8") as f:
+            self.id2label = json.load(f)
+            self.id2label = {int(k): v for k, v in self.id2label.items()}
+        self.rubert_loaded = True
 
     def register_patterns(self):
         self.patterns = [
@@ -140,6 +152,17 @@ class ChatBot:
             (re.compile(r"(\d+)\s*\-\s*(\d+)", re.IGNORECASE), self.subs)
         ]
 
+    def predict_intent_rubert(self, message):
+        inputs = self.rubert_tokenizer(message, return_tensors="pt", truncation=True, max_length=128)
+        with torch.no_grad():
+            outputs = self.rubert_model(**inputs)
+        logits = outputs.logits
+        probabilities = torch.softmax(logits, dim=1)
+        confidence, pred_id = torch.max(probabilities, dim=1)
+        intent = self.id2label[pred_id.item()]
+        confidence_value = confidence.item()
+        return intent, confidence_value
+    
     def set_name(self, match=None, name=None):
         if match:
             name = match.group(1)
@@ -158,9 +181,11 @@ class ChatBot:
 
     def weather(self, match=None):
         if match:
-            city = match.group(1)
+            raw_city = match.group(1)
+            city_doc = nlp(raw_city)
+            city = city_doc[0].lemma_ if city_doc else raw_city
             return get_weather(city)
-        pass
+        return "Не понял, в каком городе."
 
     def mood(self, match=None):
         return "Настроение прекрасно!"
@@ -226,28 +251,28 @@ class ChatBot:
         return "Ни слова не понял"
 
 
-    def predict_intent(self, message):
-        if not MODEL_LOADED:
-            return None
-        try:
-            vector = nlp(message).vector
+    # def predict_intent(self, message):
+    #     if not MODEL_LOADED:
+    #         return None
+    #     try:
+    #         vector = nlp(message).vector
 
-            if vector.shape[0] == 0:
-                vector = np.zeros(300) 
-            X = nlp(message).vector.reshape(1, -1)
-            intent = intent_pipeline.predict(X)[0]
-            proba = max(intent_pipeline.predict_proba(X)[0])
-            if hasattr(intent_pipeline, 'predict_proba'):
-                if proba < 0.5:
-                   return "unknown"
-            return intent
-        except Exception as e:
-            # print(f"Ошибка предсказания: {e}")
-            return None
+    #         if vector.shape[0] == 0:
+    #             vector = np.zeros(300) 
+    #         X = nlp(message).vector.reshape(1, -1)
+    #         intent = intent_pipeline.predict(X)[0]
+    #         proba = max(intent_pipeline.predict_proba(X)[0])
+    #         if hasattr(intent_pipeline, 'predict_proba'):
+    #             if proba < 0.5:
+    #                return "unknown"
+    #         return intent
+    #     except Exception as e:
+    #         return None
         
     def process(self, message):
-        if MODEL_LOADED:
-            intent = self.predict_intent(message)
+        if self.rubert_loaded:
+            intent,confidence = self.predict_intent_rubert(message)
+            print(f"TEST:{intent}, {confidence:.3f}")
             if intent:
                 handlers = {
                     "greet": self.handle_greet,
