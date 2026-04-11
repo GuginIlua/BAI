@@ -15,9 +15,6 @@ user_states = {}
 
 nlp = spacy.load("ru_core_news_md")
 
-# intent_pipeline = joblib.load("intent_model_spacy.pkl")
-# MODEL_LOADED = True
-
 
 
 class DialogState:
@@ -213,6 +210,10 @@ class ChatBot:
 
     def handle_farewell(self, message):
         return self.farewell()
+    
+    def handle_time(self, message=None):
+        now = datetime.now()
+        return f"Текущее время: {now.strftime('%H:%M:%S')}"
 
     def handle_weather(self, message):
         city = extract_city(message)
@@ -240,6 +241,12 @@ class ChatBot:
         if match:
             return self.addition(match)
         return "Не смог распознать выражение."
+    
+    def handle_help(self, message):
+        return "Я могу делать следуюущее: \n -Поздороваться и попрощаться\n -Вывести погоду\n -Назвать настроение\n -Вывести текущую дату\n -Вывести текущее время\n -Запомнить ваше имя\n -Складывать и вычитать\n"
+    
+    def handle_thx(self, message):
+        return "Всегда пожалуйста, рад помочь!"
 
     def handle_subs(self, message):
         match = re.search(r"(\d+)\s*-\s*(\d+)", message)
@@ -250,24 +257,6 @@ class ChatBot:
     def handle_unknown(self, message):
         return "Ни слова не понял"
 
-
-    # def predict_intent(self, message):
-    #     if not MODEL_LOADED:
-    #         return None
-    #     try:
-    #         vector = nlp(message).vector
-
-    #         if vector.shape[0] == 0:
-    #             vector = np.zeros(300) 
-    #         X = nlp(message).vector.reshape(1, -1)
-    #         intent = intent_pipeline.predict(X)[0]
-    #         proba = max(intent_pipeline.predict_proba(X)[0])
-    #         if hasattr(intent_pipeline, 'predict_proba'):
-    #             if proba < 0.5:
-    #                return "unknown"
-    #         return intent
-    #     except Exception as e:
-    #         return None
         
     def process(self, message):
         if self.rubert_loaded:
@@ -283,6 +272,9 @@ class ChatBot:
                     "set_name": self.handle_set_name,
                     "addition": self.handle_addition,
                     "subs": self.handle_subs,
+                    "time": self.handle_time,
+                    "help": self.handle_help,
+                    "thx": self.handle_thx, 
                     "unknown": self.handle_unknown,
                 }
                 handler = handlers.get(intent, self.handle_unknown)
