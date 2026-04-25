@@ -9,19 +9,127 @@ from spacy_vectorizer import SpacyVectorizer
 import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 import json
+import os
+import re
+import hashlib
+import threading
+import unicodedata
+import torch
+import soundfile as sf
+import pygame
+from num2words import num2words
+from voice import listen
+
 
 user_id = 1
 user_states = {}
 
+WEATHER_TRANSLATIONS = {
+    "Sunny": "Солнечно",
+    "Clear": "Ясно",
+    "Partly cloudy": "Переменная облачность",
+    "Cloudy": "Облачно",
+    "Overcast": "Пасмурно",
+    "Light rain": "Небольшой дождь",
+    "Moderate rain": "Умеренный дождь",
+    "Heavy rain": "Сильный дождь",
+    "Rain": "Дождь",
+    "Thunderstorm": "Гроза",
+    "Snow": "Снег",
+    "Light snow": "Небольшой снег",
+    "Fog": "Туман",
+    "Mist": "Дымка",
+    "Haze": "Мгла",
+}
+
+pygame.mixer.init()
+device = torch.device('cpu')
+
+model, _ = torch.hub.load('snakers4/silero-models', 'silero_tts',language='ru', speaker='v3_1_ru')
+model.to(device)
+
 nlp = spacy.load("ru_core_news_md")
 
+API_KEY = ""
 
+cache = {}
+os.makedirs("tts_cache", exist_ok=True)
+
+
+def get_cache_path(text):
+    text_hash = hashlib.md5(text.encode('utf-8')).hexdigest()
+    return f"tts_cache/{text_hash}.wav"
+
+def speak(text):
+    path = get_cache_path(text)
+    if text not in cache:
+        if os.path.exists(path):
+            cache[text] = path
+        else:
+
+            audio = model.apply_tts(text=text, speaker='eugene', sample_rate=48000)
+            sf.write(path, audio, 48000)
+            cache[text] = path
+
+    pygame.mixer.music.load(cache[text])
+    pygame.mixer.music.play()
+    while pygame.mixer.music.get_busy():
+        pygame.time.wait(100)
+
+def speak_async(text):
+    threading.Thread(target=speak, args=(text,)).start()
+
+from num2words import num2words
+import re
+
+def normalize_date_ru(date_str):
+    try:
+        dt = datetime.strptime(date_str, "%Y-%m-%d")
+        day = dt.day
+        month = dt.month
+        year = dt.year
+        
+        months_gen = {
+            1: "января", 2: "февраля", 3: "марта", 4: "апреля",
+            5: "мая", 6: "июня", 7: "июля", 8: "августа",
+            9: "сентября", 10: "октября", 11: "ноября", 12: "декабря"
+        }
+        
+        day_word = num2words(day, lang='ru') + " " + months_gen[month]
+        year_word = num2words(year, lang='ru')
+        return f"{day_word} {year_word} года"
+    except:
+        return date_str
+
+def normalize_text_for_tts(text):
+    date_pattern = re.compile(r'\b(\d{4})-(\d{2})-(\d{2})\b')
+    text = date_pattern.sub(lambda m: normalize_date_ru(m.group(0)), text)
+    
+    text = re.sub(r'\s+', ' ', text).strip()
+    text = unicodedata.normalize('NFC', text)
+    text = text.replace("°C", " градусов Цельсия")
+    text = text.replace("°", " градусов")
+    text = text.replace("м/с", " метров в секунду")
+    text = text.replace("N/A", "нет данных")
+    
+    def replace_number(match):
+        num_str = match.group(0)
+        try:
+            num = int(num_str)
+        except ValueError:
+            return num_str
+        if -2000 <= num <= 2000:
+            return num2words(num, lang='ru')
+        else:
+            return num_str
+    
+    text = re.sub(r'\b\d+\b', replace_number, text)
+    
+    return text
 
 class DialogState:
     START = "start"
     WAIT_CITY = "wait_city"
-
-API_KEY = ""
 
 
 def init_db():
@@ -107,10 +215,15 @@ def get_weather(city):
     current = data["current"]
     temp = current.get("temperature", "N/A")
     description_list = current.get("weather_descriptions", [])
-    description = description_list[0] if description_list else "N/A"
+    if description_list:
+        eng_description = description_list[0]
+        ru_description = WEATHER_TRANSLATIONS.get(eng_description, eng_description)
+    else:
+        eng_description = "N/A"
+        ru_description = "нет данных"
     wind_speed = current.get("wind_speed", "N/A")
 
-    return f"Погода в городе {city}:\n Температура: {temp}°C\n Описание: {description}\n Скорость ветра: {wind_speed} м/с"
+    return f"Погода в городе {city}:\n Температура: {temp}°C.\n Описание: {ru_description}.\n Скорость ветра: {wind_speed} м/с."
 
 def extract_city(text):
     doc = nlp(text)
@@ -243,7 +356,7 @@ class ChatBot:
         return "Не смог распознать выражение."
     
     def handle_help(self, message):
-        return "Я могу делать следуюущее: \n -Поздороваться и попрощаться\n -Вывести погоду\n -Назвать настроение\n -Вывести текущую дату\n -Вывести текущее время\n -Запомнить ваше имя\n -Складывать и вычитать\n"
+        return "Я могу делать следуюущее: \n -Поздороваться и попрощаться.\n -Вывести погоду.\n -Назвать настроение.\n -Вывести текущую дату.\n -Вывести текущее время.\n -Запомнить ваше имя.\n -Складывать и вычитать.\n"
     
     def handle_thx(self, message):
         return "Всегда пожалуйста, рад помочь!"
@@ -302,7 +415,7 @@ if __name__ == "__main__":
     bot = ChatBot()
 
     while True:
-        user_input = input("Вы: ")
+        user_input = listen()
         if not user_input:
             continue
 
@@ -312,5 +425,8 @@ if __name__ == "__main__":
         log_to_db(user_input, response)
         print("Бот:", response)
 
+        if response:
+            clean_text = normalize_text_for_tts(response)
+            speak_async(clean_text)
         if bot.exit_flag:
             break
